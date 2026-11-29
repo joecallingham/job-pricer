@@ -14,6 +14,7 @@ const { parseBrief, hasKey, parser, ParseError, MODEL } = await import('./src/pa
 import { invoiceLines, addDays, invoiceId, INVOICE_ID, KINDS } from './src/invoice.js';
 import { invoiceHtml, printPdf, loadLogo } from './src/invoice-pdf.mjs';
 import { productLabel } from './src/catalogue.js';
+import { listBriefs, quoteBrief } from './src/briefs.mjs';
 
 const PORT = Number(process.env.PORT) || 4350;
 // The commit this server is running, so Avg Notch can restart it after pulling newer code.
@@ -33,6 +34,7 @@ const HOST = '127.0.0.1';
 const DATA = dataDir();
 const QUOTES = join(DATA, 'quotes');
 const INVOICES = join(DATA, 'invoices');      // client details and bank details: never in git
+const BRIEFS = join(DATA, 'briefs');           // short briefs to quote (README: Briefs inbox)
 const SETTINGS = join(DATA, 'settings.json');  // Joe's business and bank details: never in git
 adoptLocalData();
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
@@ -181,6 +183,16 @@ const server = createServer(async (req, res) => {
 
     if (p === '/api/quotes' && req.method === 'GET') return send(res, 200, await listQuotes());
 
+    if (p === '/api/briefs' && req.method === 'GET') return send(res, 200, await listBriefs(BRIEFS));
+    const bq = p.match(/^\/api\/briefs\/([^/]+)\/quote$/);
+    if (bq && req.method === 'POST') {
+      const cat = JSON.parse(await readFile(join(ROOT, 'data', 'catalogue.json'), 'utf8'));
+      const q = await quoteBrief(BRIEFS, decodeURIComponent(bq[1]), cat);
+      await mkdir(QUOTES, { recursive: true });
+      await writeFile(join(QUOTES, `${q.id}.json`), JSON.stringify(q, null, 2));
+      return send(res, 200, { id: q.id });
+    }
+
     const m = p.match(/^\/api\/quotes\/([^/]+)$/);
     if (m) {
       const id = m[1];
@@ -239,7 +251,7 @@ const server = createServer(async (req, res) => {
     if (req.method === 'GET' && !p.startsWith('/api/')) return staticFile(res, p);
     send(res, 404, { error: 'Not found' });
   } catch (err) {
-    const status = err instanceof ParseError ? err.status : 500;
+    const status = err instanceof ParseError || Number.isInteger(err?.status) ? err.status : 500;
     if (status === 500) console.error(err);
     send(res, status, { error: status === 500 ? 'Something broke on the server' : err.message });
   }

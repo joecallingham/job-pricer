@@ -430,6 +430,26 @@ async function drawSaved() {
     el('span', { class: 'v' }, it.low != null ? range(it.low, it.high) : '—'))) : [el('p', { class: 'empty' }, 'No saved quotes')]));
   } catch { box.replaceChildren(el('p', { class: 'empty' }, 'Could not load quotes')); }
 }
+/* ---------- briefs inbox ---------- */
+async function drawBriefs() {
+  let list = [];
+  try { list = await (await fetch('/api/briefs')).json(); } catch { /* no inbox: hide it */ }
+  $('briefsBox').hidden = !list.length;
+  $('briefsList').replaceChildren(...list.map(b => el('li', {},
+    el('span', { class: 't' }, [b.client, b.project].filter(Boolean).join(' · ') || b.title,
+      el('small', {}, [b.source, b.date || b.added.slice(0, 10), b.deadline && `due ${b.deadline}`].filter(Boolean).join(' · ')),
+      el('small', {}, b.preview)),
+    el('button', { type: 'button', class: 'btn', onclick: async e => {
+      e.target.disabled = true;
+      try {
+        const r = await fetch(`/api/briefs/${encodeURIComponent(b.name)}/quote`, { method: 'POST' });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error);
+        await load(d.id); drawBriefs(); show('tasks'); say('Draft quote made from the brief');
+      } catch (err) { say(err.message || 'That failed'); e.target.disabled = false; }
+    } }, 'Quote it'))));
+}
+
 async function load(id) {
   if (dirty) await save();
   try {
@@ -448,6 +468,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').cat
 (async () => {
   try { const s = await (await fetch('/api/status')).json(); claudeOn = s.claude; } catch { claudeOn = false; }
   try { cat = await (await fetch('/api/catalogue')).json(); } catch { say('Could not load the products'); }
+  drawBriefs();
   const p = $('parseBtn');
   p.disabled = !claudeOn;
   if (!claudeOn) { p.title = 'Needs the Claude desktop app on this Mac, signed in'; p.classList.remove('primary'); $('blankBtn').classList.add('primary'); }

@@ -273,3 +273,9 @@ html.notch .chip { padding: .3em .8em; }
   .topnotch, .island, .bezel, .arrow, .notch-arrow, .action, #statusTog { display: none !important; }
   .view:not(#view-quote) { display: none !important; } #view-quote { display: grid !important; }
 }
+
+/* Briefs inbox: new briefs from meetings and WhatsApp, each opens as a draft quote */
+.briefs ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.briefs li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 16px; align-items: center; padding: 10px 0; }
+.briefs li .t { font-size: var(--t6); letter-spacing: -.02em; }
+.briefs li small { display: block; color: var(--grey); font-size: var(--t8); line-height: 1.35; margin-top: 3px; }
