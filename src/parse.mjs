@@ -1,6 +1,10 @@
-// Brief → products, sizes and extras, via the Claude API. Server side only (holds the API key).
+// Brief → products, sizes and extras. Server side only. Two ways to reach Claude, no account needed by default:
+// Joe's signed-in Claude CLI (the desktop app's bundled one, like Avg Notch's inbox.py), or the API if a key is set.
 import Anthropic from '@anthropic-ai/sdk';
-import { readFileSync } from 'node:fs';
+import { readFileSync, accessSync, constants, readdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { STAGES, STAGE_IDS, RULES, toHalf } from './pricing.js';
 import { SIZES, catalogueForPrompt } from './catalogue.js';
 
@@ -8,6 +12,7 @@ const CATALOGUE = JSON.parse(readFileSync(new URL('../data/catalogue.json', impo
 const PRODUCT_IDS = CATALOGUE.products.map(p => p.id);
 
 export const MODEL = 'claude-opus-5-5';
+const CLI_MODEL = 'opus';
 
 const str = { type: 'string' };
 const strs = { type: 'array', items: str };
@@ -85,16 +90,46 @@ Be realistic, not generous: Joe tends to under-price. If the brief is too thin t
 let client;
 const getClient = () => (client ??= new Anthropic()); // reads ANTHROPIC_API_KEY
 
-export const hasKey = () => Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN);
+const hasApiKey = () => Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN);
+
+const runnable = p => { try { accessSync(p, constants.X_OK); return true; } catch { return false; } };
+
+/** The Claude CLI: a claude on PATH-like spots first, else the newest one bundled with the desktop app. */
+export function claudeBin() {
+  if (process.env.CLAUDE_BIN) return runnable(process.env.CLAUDE_BIN) ? process.env.CLAUDE_BIN : null;
+  const h = homedir();
+  for (const c of [join(h, '.local/bin/claude'), '/opt/homebrew/bin/claude', '/usr/local/bin/claude', join(h, '.claude/local/claude')]) if (runnable(c)) return c;
+  const root = join(h, 'Library/Application Support/Claude/claude-code');
+  const ver = v => v.split('.').map(Number);
+  const newer = (a, b) => { const x = ver(a), y = ver(b); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0; };
+  let vers = [];
+  try { vers = readdirSync(root).filter(v => /^\d+(\.\d+)*$/.test(v)).sort(newer).reverse(); } catch { return null; }
+  for (const v of vers) {
+    let hashes = [];
+    try { hashes = readdirSync(join(root, v)); } catch { continue; }
+    for (const hsh of hashes) { const b = join(root, v, hsh, 'claude.app/Contents/MacOS/claude'); if (runnable(b)) return b; }
+  }
+  return null;
+}
+
+/** How briefs are read: 'api' when a key is set, else 'cli' when the CLI is there, else null. */
+export const parser = () => (hasApiKey() ? 'api' : claudeBin() ? 'cli' : null);
+export const hasKey = () => parser() !== null; // kept for /api/status: "can Price the brief"
 
 export class ParseError extends Error {
   constructor(message, status = 502) { super(message); this.status = status; }
 }
 
-export async function parseBrief(brief) {
-  if (!brief || !brief.trim()) throw new ParseError('Paste a brief first', 400);
-  if (!hasKey()) throw new ParseError('No API key. Add ANTHROPIC_API_KEY to .env and restart', 503);
+const userMessage = brief => `Today is ${new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}.\n\n${brief}`;
 
+export async function parseBrief(brief, { via = parser() } = {}) {
+  if (!brief || !brief.trim()) throw new ParseError('Paste a brief first', 400);
+  if (!via) throw new ParseError('Claude isn\'t on this Mac. Install the Claude desktop app and sign in (Avg Notch has a Sign in button)', 503);
+  const out = via === 'api' ? await viaApi(brief) : await viaCli(brief);
+  return { ...clean(out.data), usage: out.usage, model: out.model, via };
+}
+
+async function viaApi(brief) {
   let res;
   try {
     res = await getClient().beta.messages.create({
@@ -105,7 +140,7 @@ export async function parseBrief(brief) {
       output_config: { effort: 'high', format: { type: 'json_schema', schema: SCHEMA } },
       system: SYSTEM,
       // The date goes in the message, not the system prompt, so rush can be judged against the deadline.
-      messages: [{ role: 'user', content: `Today is ${new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}.\n\n${brief}` }],
+      messages: [{ role: 'user', content: userMessage(brief) }],
     });
   } catch (err) {
     if (err instanceof Anthropic.AuthenticationError) throw new ParseError('The API key was rejected', 401);
@@ -120,10 +155,56 @@ export async function parseBrief(brief) {
   if (res.stop_reason === 'max_tokens') throw new ParseError('The answer was cut off. Try a shorter brief', 502);
 
   const text = res.content.filter(b => b.type === 'text').map(b => b.text).join('');
-  let data;
-  try { data = JSON.parse(text); } catch { throw new ParseError('Claude returned something unreadable', 502); }
+  return { data: readJson(text), usage: res.usage, model: res.model };
+}
 
-  return { ...clean(data), usage: res.usage, model: res.model };
+/** Args for the CLI: no tools, no hooks or user settings, no MCP, nothing saved. */
+export const cliArgs = () => ['-p', '--model', CLI_MODEL, '--tools', '', '--setting-sources', 'project', '--strict-mcp-config',
+  '--no-session-persistence', '--output-format', 'json', '--system-prompt', SYSTEM, '--json-schema', JSON.stringify(SCHEMA)];
+
+async function viaCli(brief, { bin = claudeBin(), timeoutMs = 300_000 } = {}) {
+  if (!bin) throw new ParseError('Claude CLI not found', 503);
+  const cwd = mkdtempSync(join(tmpdir(), 'pricer-')); // an empty folder, so no project settings or CLAUDE.md are picked up
+  try {
+    const { code, stdout, stderr } = await run(bin, cliArgs(), userMessage(brief), cwd, timeoutMs);
+    return readCliResult(code, stdout, stderr);
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+}
+
+function run(bin, args, input, cwd, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const env = { ...process.env };
+    delete env.ANTHROPIC_API_KEY; delete env.ANTHROPIC_AUTH_TOKEN; // the CLI uses Joe's sign-in, never a stray key
+    const p = spawn(bin, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    let stdout = '', stderr = '';
+    const timer = setTimeout(() => { p.kill('SIGTERM'); reject(new ParseError('Claude took too long. Try again', 504)); }, timeoutMs);
+    p.stdout.on('data', d => { stdout += d; });
+    p.stderr.on('data', d => { stderr += d; });
+    p.on('error', err => { clearTimeout(timer); reject(new ParseError(`Could not start Claude: ${err.message}`, 502)); });
+    p.on('close', code => { clearTimeout(timer); resolve({ code, stdout, stderr }); });
+    p.stdin.end(input);
+  });
+}
+
+/** The CLI's --output-format json result → { data, usage, model }, or a ParseError a person can act on. */
+export function readCliResult(code, stdout, stderr = '') {
+  let r = null;
+  try { r = JSON.parse(stdout); } catch { /* not JSON: fall through to the text checks */ }
+  const said = `${r?.result ?? ''} ${stdout} ${stderr}`;
+  if (/not logged in|\/login|please run .*login/i.test(said)) throw new ParseError('Claude is signed out. Sign in once from Avg Notch (or run `claude auth login`), then try again', 401);
+  if (/usage limit|rate limit/i.test(said)) throw new ParseError('Claude\'s usage limit is reached. Try again later', 429);
+  if (!r) throw new ParseError(code ? `Claude CLI failed (exit ${code})` : 'Claude returned something unreadable', 502);
+  if (r.is_error) throw new ParseError(`Claude error: ${String(r.result || r.subtype || 'unknown').slice(0, 200)}`, 502);
+  const data = r.structured_output && typeof r.structured_output === 'object' ? r.structured_output : readJson(String(r.result || ''));
+  return { data, usage: r.usage, model: Object.keys(r.modelUsage || {})[0] || CLI_MODEL };
+}
+
+function readJson(text) {
+  const t = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '');
+  try { return JSON.parse(t); } catch { /* try the outermost braces */ }
+  const a = t.indexOf('{'), b = t.lastIndexOf('}');
+  if (a >= 0 && b > a) { try { return JSON.parse(t.slice(a, b + 1)); } catch { /* fall through */ } }
+  throw new ParseError('Claude returned something unreadable', 502);
 }
 
 // Never trust model output blindly: fix units and drop anything off-schema.

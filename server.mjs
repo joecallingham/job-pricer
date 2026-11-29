@@ -8,9 +8,9 @@ import { homedir } from 'node:os';
 import { readdirSync, existsSync, mkdirSync, cpSync, readFileSync } from 'node:fs';
 
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
-try { process.loadEnvFile(join(ROOT, '.env')); } catch { /* no .env yet: parsing stays off */ }
+try { process.loadEnvFile(join(ROOT, '.env')); } catch { /* no .env: briefs go through the Claude CLI */ }
 
-const { parseBrief, hasKey, ParseError, MODEL } = await import('./src/parse.mjs');
+const { parseBrief, hasKey, parser, ParseError, MODEL } = await import('./src/parse.mjs');
 import { invoiceLines, addDays, invoiceId, INVOICE_ID, KINDS } from './src/invoice.js';
 import { invoiceHtml, printPdf, loadLogo } from './src/invoice-pdf.mjs';
 import { productLabel } from './src/catalogue.js';
@@ -170,7 +170,7 @@ const server = createServer(async (req, res) => {
       if (!ok) return send(res, 403, { error: 'Forbidden' });
     }
 
-    if (p === '/api/status' && req.method === 'GET') return send(res, 200, { claude: hasKey(), model: MODEL, code: CODE, pid: process.pid });
+    if (p === '/api/status' && req.method === 'GET') return send(res, 200, { claude: hasKey(), via: parser(), model: parser() === 'cli' ? 'opus (Claude CLI)' : MODEL, code: CODE, pid: process.pid });
 
     if (p === '/api/parse' && req.method === 'POST') {
       const { brief } = await body(req);
@@ -247,5 +247,5 @@ const server = createServer(async (req, res) => {
 
 server.listen(PORT, HOST, () => {
   console.log(`Job Pricer data: ${DATA}`);
-  console.log(`Job Pricer on http://${HOST}:${PORT}  (Claude parsing ${hasKey() ? 'on' : 'off: no ANTHROPIC_API_KEY in .env'})`);
+  console.log(`Job Pricer on http://${HOST}:${PORT}  (Price the brief: ${{ api: 'API key', cli: 'signed-in Claude CLI' }[parser()] || 'off: no Claude CLI or API key'})`);
 });

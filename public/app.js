@@ -431,7 +431,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').cat
   try { cat = await (await fetch('/api/catalogue')).json(); } catch { say('Could not load the products'); }
   const p = $('parseBtn');
   p.disabled = !claudeOn;
-  if (!claudeOn) { p.title = 'Add an Anthropic API key to .env to switch this on'; p.classList.remove('primary'); $('blankBtn').classList.add('primary'); }
+  if (!claudeOn) { p.title = 'Needs the Claude desktop app on this Mac, signed in'; p.classList.remove('primary'); $('blankBtn').classList.add('primary'); }
   // Reopen the quote you were last on (per device; the quote itself lives on the server).
   // ?quote=<id> opens that quote (the notch's quick quote sends you here), else the last one.
   let last = new URLSearchParams(location.search).get('quote');
