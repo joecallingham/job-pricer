@@ -1,21 +1,22 @@
-// Prints the catalogue as a review table: each product and size priced on its own
-// (its tasks + share of amends, PM, contingency, pass-through; no kick-off, no job minimum).
+// Prints the catalogue as a review table: each deliverable priced on its own, for one piece
+// (or once, for a per-job item): its days plus its share of amends, PM and contingency.
+// No kick-off and no job minimum. Usage: node scripts/catalogue-table.mjs [out.md]
 import { readFileSync, writeFileSync } from 'node:fs';
-import { compute, newQuote, emptyAddons, RULES } from '../src/pricing.js';
+import { compute, newQuote, RULES } from '../src/pricing.js';
+import { setProduct } from '../src/catalogue.js';
 const cat = JSON.parse(readFileSync(new URL('../data/catalogue.json', import.meta.url)));
 const rules = { ...RULES, minJob: 0 };
-const out = [`# Job Pricer product catalogue (draft)`, '', `${cat.status}. Each row is that product on its own: its days plus its share of amends, project management and contingency, plus pass-through at cost +10%. A job adds one kick-off (£175–350) and the £200 minimum. Prices rounded to £50. Correct the days, sizes or monthly figures here or in chat; the file the Pricer uses is ~/Projects/job-pricer/data/catalogue.json.`, ''];
+const dw = d => (d < 1 ? `${+(d * 8).toFixed(1)} hrs` : `${+d.toFixed(2)} d`);
+const out = ['# Job Pricer catalogue', '', `${cat.status}. Each row is one piece (or the whole item, for per-job ones) on its own: Joe's time plus its share of amends, project management and contingency, rounded to £50. A job adds one kick-off and the £200 minimum.`, ''];
 for (const g of cat.groups) {
-  out.push(`## ${g}`, '', '| Product | Size | What it includes | Low days | One-off £ | Monthly £ |', '|---|---|---|---|---|---|');
+  out.push(`## ${g}`, '', '| Deliverable | Per | Joe\'s time | £ for one | Monthly £ |', '|---|---|---|---|---|');
   for (const p of cat.products.filter(p => p.group === g)) {
-    for (const [k, s] of Object.entries(p.sizes)) {
-      const tasks = s.tasks.map(([stage, name, days], i) => ({ id: `t${i}`, stage, name, lowDays: days, highDays: null }));
-      const q = { ...newQuote(), tasks, addons: { ...emptyAddons(), passThrough: (s.pass || []).map(([item, cost]) => ({ item, cost })) } };
-      const c = tasks.length || s.pass ? compute(q, rules) : { low: 0, high: 0 };
-      const days = tasks.reduce((a, t) => a + t.lowDays, 0);
-      const name = k === 's' ? `**${p.name}**${p.note ? ` (${p.note})` : ''}${p.summary ? `<br>${p.summary}` : ''}` : '';
-      out.push(`| ${name} | ${s.label} | ${s.summary} | ${days || '–'} | ${c.high ? `${c.low.toLocaleString('en-GB')}–${c.high.toLocaleString('en-GB')}` : '–'} | ${s.monthly ? s.monthly.toLocaleString('en-GB') : '–'} |`);
-    }
+    const q = newQuote();
+    setProduct(q, cat, p.id, 1);
+    q.tasks = q.tasks.filter(t => !t.kickoff);
+    const c = q.tasks.length ? compute(q, rules) : null;
+    const time = p.days ? `${dw(p.days)}${p.daysHigh ? `–${dw(p.daysHigh)}` : ''}` : '–';
+    out.push(`| ${p.name}${p.draft ? ' (draft)' : ''} | ${p.per} | ${time} | ${c ? `${c.low.toLocaleString('en-GB')}–${c.high.toLocaleString('en-GB')}` : '–'} | ${p.monthly || p.monthlyPer ? (p.monthly || `${p.monthlyPer} a day`) : '–'} |`);
   }
   out.push('');
 }

@@ -16,7 +16,7 @@ function build(text) {
   quote.brief = text;
   if (docName) quote.project = docName.replace(/\.[a-z0-9]+$/i, '');
   const pick = roughPick(text, cat);
-  for (const p of pick.products) setProduct(quote, cat, p.id, p.size);
+  for (const p of pick.products) setProduct(quote, cat, p.id, p.count);
   quote.productReasons = Object.fromEntries(pick.products.map(p => [p.id, `Matched "${p.why}"`]));
   if (!quote.products.length) quote.tasks = blankTasks();   // no product recognised: a general job
   quote.addons.rush = pick.rush;
@@ -39,7 +39,7 @@ function draw() {
   }
   q = build(text);
   const c = q.totals;
-  const names = Object.fromEntries(q.products.map(p => [p.id, productLabel(cat, p.id, p.size)]));
+  const names = Object.fromEntries(q.products.map(p => [p.id, productLabel(cat, p.id, p.count)]));
   $('label').textContent = q.products.length ? 'Rough quote' : 'Rough quote · no products recognised, a general job';
   $('fig').textContent = range(c.low, c.high).replace(' – £', '–');
   const lo = Math.round(c.days.low * 2) / 2, hi = Math.round(c.days.high * 2) / 2;

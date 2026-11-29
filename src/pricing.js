@@ -142,7 +142,7 @@ export function compute(quote, baseRules = RULES) {
   // Rows for the quote: one per product (its work, its share of amends, PM and
   // contingency, its pass-through), then other work, extras and uplifts.
   // Amends, PM and contingency are linear in days, so the rows add up exactly to the total.
-  const products = (quote.products || []).filter(p => p && p.id && p.size);
+  const products = (quote.products || []).filter(p => p && p.id && (Number(p.count) > 0 || p.size)); // p.size: quotes from before 29 Nov
   const groupIds = [...products.map(p => p.id), ''];
   const passTagged = (a.passThrough || []).filter(p => num(p.cost) > 0);
   const rows = [];
@@ -159,7 +159,7 @@ export function compute(quote, baseRules = RULES) {
     };
     const dl = side('low'), dh = side('high');
     const p = products.find(x => x.id === gid);
-    rows.push({ kind: gid ? 'product' : 'other', id: gid, size: p?.size ?? null, monthly: num(p?.monthly),
+    rows.push({ kind: gid ? 'product' : 'other', id: gid, count: p ? num(p.count, 1) : null, monthly: num(p?.monthly),
       low: dl * R + pass, high: dh * R * (1 + rules.contingencyPct) + pass, days: [dl, dh] });
   }
   for (const l of lines) {
@@ -174,8 +174,14 @@ export function compute(quote, baseRules = RULES) {
   }
   const monthly = products.reduce((s, p) => s + Math.max(0, num(p.monthly)), 0);
 
+  // An agreed price (a friend's rate, a deal) replaces both ends of the total. The worked-out
+  // range stays alongside, so Joe can see what the job was worth.
+  const agreed = num(quote.agreedPrice) > 0 ? Math.round(num(quote.agreedPrice)) : null;
+
   return {
-    lines, rows, low, high, monthly, dayRate: R,
+    lines, rows, monthly, dayRate: R,
+    low: agreed ?? low, high: agreed ?? high,
+    agreed, worked: { low, high },
     days: { low: L.taskDays + L.majorDays + L.pmDays, high: H.taskDays + H.majorDays + H.pmDays },
     designDays: [L.designDays, H.designDays],
     extraRoundPrice: roundPrice,
@@ -196,7 +202,8 @@ export function newQuote() {
     client: '', project: '', deadline: '',
     brief: '', summary: '',
     dayRate: RULES.dayRate,     // editable per quote
-    products: [],               // [{ id, size: 's'|'m'|'l', monthly }] from data/catalogue.json
+    products: [],               // [{ id, count, monthly }] from data/catalogue.json (count of pieces; 1 for a per-job item)
+    agreedPrice: null,          // £, when Joe agrees a price below (or above) the worked-out one
     deliverables: [], tasks: [],// tasks carry `product` (catalogue id) or nothing for kick-off and other work
     assumptions: [], exclusions: [],
     addons: emptyAddons(),
@@ -229,7 +236,7 @@ export function quoteText(q, rules = RULES, names = {}) {
   const out = [];
   if (q.project || q.client) out.push([q.project, q.client].filter(Boolean).join(' for '));
   if (q.summary) out.push(q.summary);
-  out.push('', `From ${gbp(c.low)} to ${gbp(c.high)}`);
+  out.push('', totalLine(c));
   if (q.deliverables.length) out.push('', 'Deliverables', ...q.deliverables.map(d => `- ${d}`));
   out.push('', 'Breakdown');
   for (const l of c.lines) {
@@ -242,7 +249,9 @@ export function quoteText(q, rules = RULES, names = {}) {
   return out.join('\n');
 }
 
-// names: { [productId]: 'Brand Guidelines, Identity' } supplied by the caller (catalogue lives outside this module).
+const totalLine = c => (c.agreed != null ? `Agreed price ${gbp(c.agreed)}` : `From ${gbp(c.low)} to ${gbp(c.high)}`);
+
+// names: { [productId]: 'Tee graphic × 6' } supplied by the caller (catalogue lives outside this module).
 export function rowLabel(r, names = {}) {
   if (r.kind === 'product') return names[r.id] || r.id;
   if (r.kind === 'other') return 'Kick-off and other work';
@@ -253,10 +262,11 @@ function productQuoteText(q, c, rules, names) {
   const out = [];
   if (q.project || q.client) out.push([q.project, q.client].filter(Boolean).join(' for '));
   if (q.summary) out.push(q.summary);
-  out.push('', `From ${gbp(c.low)} to ${gbp(c.high)}`);
+  out.push('', totalLine(c));
   if (c.monthly) out.push(`Plus ${gbp(c.monthly)} a month`);
-  out.push('', 'What it costs');
-  for (const r of c.rows) out.push(`- ${rowLabel(r, names)}: ${range(r.low, r.high)}${r.reason ? `. ${r.reason}` : ''}`);
+  // With an agreed price the rows are listed without their worked-out prices, which would add up to more.
+  out.push('', c.agreed != null ? 'What it covers' : 'What it costs');
+  for (const r of c.rows) out.push(`- ${rowLabel(r, names)}${c.agreed != null ? '' : `: ${range(r.low, r.high)}`}${r.reason ? `. ${r.reason}` : ''}`);
   const monthlyRows = c.rows.filter(r => r.monthly);
   if (monthlyRows.length) out.push('', 'Monthly', ...monthlyRows.map(r => `- ${rowLabel(r, names)}: ${gbp(r.monthly)} a month`));
   if (q.deliverables.length) out.push('', 'Deliverables', ...q.deliverables.map(d => `- ${d}`));

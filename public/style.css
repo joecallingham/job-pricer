@@ -93,6 +93,10 @@ html { background: #000; } body { margin: 0; background: #000; color: #fff; font
 .products { display: grid; gap: calc(var(--sec) * 1.5); padding: var(--sec) var(--fpad) 0; }
 .group { display: grid; gap: 4px; }
 .group > .pill { justify-self: start; margin-bottom: 6px; }
+details.group > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 12px; padding: 6px 0; }
+details.group > summary::-webkit-details-marker { display: none; }
+details.group > summary .count { color: var(--grey); font-size: var(--t8); }
+details.group:not([open]) > summary .pill { opacity: .7; }
 .prod-head { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(9ch, auto); align-items: center; gap: clamp(12px, 2vw, 32px); padding: clamp(8px, 1vw, 14px) 0; }
 .prod-head .n { font-size: var(--t5); line-height: 1.04; letter-spacing: -.04em; color: var(--grey); transition: color .2s var(--ease), translate .2s var(--ease); }
 .prod.on .prod-head .n { color: #fff; }

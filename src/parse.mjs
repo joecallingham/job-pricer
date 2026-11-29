@@ -1,4 +1,4 @@
-// Brief → products, sizes and extras. Server side only. Two ways to reach Claude, no account needed by default:
+// Brief → deliverables, how many of each, and extras. Server side only. Two ways to reach Claude, no account needed by default:
 // Joe's signed-in Claude CLI (the desktop app's bundled one, like Avg Notch's inbox.py), or the API if a key is set.
 import Anthropic from '@anthropic-ai/sdk';
 import { readFileSync, accessSync, constants, readdirSync, mkdtempSync, rmSync } from 'node:fs';
@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { STAGES, STAGE_IDS, RULES, toHalf } from './pricing.js';
-import { SIZES, catalogueForPrompt } from './catalogue.js';
+import { catalogueForPrompt, findProduct, clampCount } from './catalogue.js';
 
 const CATALOGUE = JSON.parse(readFileSync(new URL('../data/catalogue.json', import.meta.url)));
 const PRODUCT_IDS = CATALOGUE.products.map(p => p.id);
@@ -28,8 +28,8 @@ const SCHEMA = {
       type: 'array',
       items: {
         type: 'object', additionalProperties: false,
-        required: ['id', 'size', 'reason'],
-        properties: { id: { type: 'string', enum: PRODUCT_IDS }, size: { type: 'string', enum: SIZES }, reason: str },
+        required: ['id', 'count', 'reason'],
+        properties: { id: { type: 'string', enum: PRODUCT_IDS }, count: { type: 'integer' }, reason: str },
       },
     },
     extraTasks: {
@@ -63,11 +63,12 @@ const SCHEMA = {
 const SYSTEM = `You price freelance design jobs for Joe Callingham (Average Joe studio), a UK designer and art director. You are given a brief, a client conversation or a list of demands. Return the job as structured data; Joe edits it before anything goes to the client.
 
 Products
-Joe sells these products, each in three sizes (s, m, l). The id comes first:
+Joe prices by deliverable: each one below is either per piece (a time for one, multiplied by how many) or once per job. The times are Joe's own and don't include changes; the tool adds amends, project management, contingency and one kick-off per job, so never add those separately. The id comes first:
 ${catalogueForPrompt(CATALOGUE)}
 
-- products: every product the brief needs, with the size that fits best and a one-line reason pointing to the brief. Pick the smaller size when the brief sits between two. A product's price already covers its own planning, design, artwork, amends, project management and contingency, and the tool adds one kick-off per job, so never add those separately.
-- extraTasks: only work that no product covers (for example a one-off illustration inside a deck that's bigger than the size allows). Stages: ${STAGES.map(s => `${s.id} (${s.name})`).join(', ')}. lowDays is the honest time if everything goes smoothly, in half days. Usually empty.
+- products: every deliverable the brief needs, with count = how many pieces (6 tees, 3 mesh banners, 10 slides) and a one-line reason pointing to the brief. Use 1 for once-per-job items. Count front and back prints, or each design, as separate pieces only when the brief says so. When the brief gives no number, use the smallest count that fits and say so in assumptions.
+- The "Every job" items (research, moodboard, presenting, print-ready files, proofs, exports, site visit…) only when the brief needs them: print-ready files for anything printed, a site visit for signs or shopfronts that need measuring.
+- extraTasks: only work that no deliverable covers. Stages: ${STAGES.map(s => `${s.id} (${s.name})`).join(', ')}. lowDays is the honest time if everything goes smoothly, in half days. Usually empty.
 - Name extra tasks in a few plain words a client understands.
 
 Deliverables, assumptions and exclusions
@@ -216,8 +217,8 @@ function clean(d) {
     summary: s(d.summary), client: s(d.client), project: s(d.project), deadline: s(d.deadline),
     deliverables: list(d.deliverables),
     products: (Array.isArray(d.products) ? d.products : [])
-      .filter((p, i, all) => PRODUCT_IDS.includes(p.id) && SIZES.includes(p.size) && all.findIndex(x => x.id === p.id) === i)
-      .map(p => ({ id: p.id, size: p.size, reason: s(p.reason) })),
+      .filter((p, i, all) => PRODUCT_IDS.includes(p.id) && all.findIndex(x => x.id === p.id) === i)
+      .map(p => ({ id: p.id, count: Math.max(1, clampCount(findProduct(CATALOGUE, p.id), p.count)), reason: s(p.reason) })),
     extraTasks: (Array.isArray(d.extraTasks) ? d.extraTasks : [])
       .filter(t => STAGE_IDS.includes(t.stage) && s(t.name))
       .map((t, i) => ({ id: `x${i + 1}`, stage: t.stage, name: s(t.name), lowDays: Math.min(60, toHalf(t.lowDays)), highDays: null })),

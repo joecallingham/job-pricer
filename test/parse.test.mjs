@@ -8,7 +8,7 @@ import { readCliResult, cliArgs, parseBrief } from '../src/parse.mjs';
 
 const answer = {
   summary: 'Merch for a gym', client: 'Rebuild', project: 'Merch', deadline: '',
-  deliverables: ['8 garment graphics'], products: [{ id: 'nope', size: 'm', reason: 'off-catalogue, dropped' }],
+  deliverables: ['8 garment graphics'], products: [{ id: 'nope', count: 2, reason: 'off-catalogue, dropped' }, { id: 'tee', count: 6, reason: 'x3 mens, x3 womens' }],
   extraTasks: [{ stage: 'design', name: 'Extra graphic', lowDays: 1.2 }],
   assumptions: [], exclusions: [],
   addons: { rush: false, rushReason: '', outOfHoursDays: 0, usagePct: 0, usageReason: '', sourceFiles: false, extraFormats: 0, passThrough: [] },
@@ -47,7 +47,7 @@ test('parseBrief end to end through a stand-in CLI', async () => {
   try {
     const r = await parseBrief('X3 tees, x2 hoodies for Rebuild', { via: 'cli' });
     assert.equal(r.via, 'cli');
-    assert.deepEqual(r.products, []); // unknown product id dropped
+    assert.deepEqual(r.products, [{ id: 'tee', count: 6, reason: 'x3 mens, x3 womens' }]); // unknown product id dropped
     assert.equal(r.extraTasks[0].lowDays, 1); // 1.2 rounds to the nearest half day
   } finally { delete process.env.CLAUDE_BIN; delete process.env.ANTHROPIC_API_KEY; }
 });

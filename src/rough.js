@@ -1,85 +1,75 @@
 // A rough quote from a description, with no AI: the words are matched to the catalogue's
-// products, and numbers or scale words pick the size. Used by the quick quote in the
-// MacBook notch (/quick). Good enough for a ballpark; the full Pricer does it properly.
+// deliverables (each lists its own `words`), and the numbers in front of them give the counts:
+// "x3 mens tees, x3 womens tees, x2 hoodies" is 6 tees and 2 hoodies. Used by the quick quote in
+// the MacBook notch (/quick). Good enough for a ballpark; the full Pricer does it properly.
 
-const NUM_WORDS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, fifteen: 15, twenty: 20, thirty: 30, forty: 40, fifty: 50 };
+const NUM_WORDS = { one: 1, two: 2, pair: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, fifteen: 15, twenty: 20, thirty: 30, forty: 40, fifty: 50 };
 
-// Phrases that point at each product. Matched as whole words, case-insensitive.
-const WORDS = {
-  'brand-guidelines': ['brand guidelines', 'guidelines', 'brand book', 'brand identity', 'visual identity', 'identity', 'logo', 'logos', 'rebrand', 'branding', 'wordmark'],
-  'brand-portal': ['brand portal', 'brand hub', 'asset library', 'brand site'],
-  'social-templates': ['social templates', 'templates', 'instagram', 'posts', 'stories', 'carousel', 'carousels', 'social assets', 'social graphics'],
-  'social-strategy': ['social strategy', 'social media strategy', 'content plan', 'content pillars', 'content calendar', 'channel audit', 'content strategy'],
-  presentations: ['presentation', 'presentations', 'deck', 'decks', 'pitch deck', 'slides', 'keynote', 'powerpoint'],
-  photoshoot: ['photoshoot', 'photo shoot', 'photography', 'photographer', 'product shots', 'lifestyle shots', 'photos'],
-  videoshoot: ['videoshoot', 'video shoot', 'filming', 'film shoot', 'videographer', 'video'],
-  packaging: ['packaging', 'pack design', 'label', 'labels', 'box design', 'sku', 'skus', 'bottle', 'can design'],
-  '3d-visuals': ['3d', 'cgi', 'renders', 'render', '3d visuals', 'product visuals'],
-  'motion-films': ['motion', 'animation', 'animated', 'launch film', 'explainer', 'motion graphics', 'sizzle'],
-  'ai-imagery': ['ai imagery', 'ai images', 'ai image', 'ai video', 'ai campaign', 'ai stills', 'generative', 'ai generated'],
-  website: ['website', 'web site', 'landing page', 'webpage', 'web pages', 'shopify', 'webflow', 'squarespace', 'ecommerce', 'e-commerce', 'online shop', 'site'],
-  apps: ['app', 'apps', 'dashboard', 'dashboards', 'web app', 'tool', 'platform', 'portal'],
-  'house-style': ['house style', 'brand file', 'brand space', 'living brand'],
-  'house-rules': ['house rules', 'brand check', 'brand checker', 'brand checks', 'compliance'],
-  housekeeping: ['housekeeping', 'automation', 'automate', 'automated', 'workflow', 'workflows', 'ai agents', 'agents'],
-  retainer: ['retainer', 'monthly support', 'ongoing support', 'days a month', 'per month', 'each month'],
-};
+// Words that mean something else in these phrases, blanked out before matching:
+// "our logo" is supplied, not designed; "sign off" is not signage; "on site" is not a website.
+const MASK = [
+  /\b(existing|current|their|our|my|your|supplied|client'?s?|with|using|from|per|follow(ing)?)\s+(the\s+)?(logos?|branding|brand guidelines|guidelines|identity|brand)\b/g,
+  /\bon[- ]brand\b/g, /\bbranded\b/g,
+  /\bsign(ed|ing)?[- ](off|offs|up|ups|in|ins|on|of)\b/g, /\bsign[- ]?posts?\b/g,
+  /\bcap(s|ped)?\s+(at|of|on)\b/g, /\btee[- ]?(time|off)\b/g, /\b(golf|tennis)\s+tees?\b(?!\s*shirts?)/g,
+  /\b(on|off)[- ]site\b/g, /\bsite\s+(visit|visits|survey|measure)\b(?=)/g,
+  /\b(supplied|existing|their|our|stock|client'?s?)\s+(photos|images|footage|copy|content)\b/g,
+  /\b(price|budget|quote|cost)s?\b[^.]{0,20}\bper\b/g,
+];
+// The site visit is its own step, so put that phrase back after masking.
+const UNMASK = [[/\bsite[- ]visits?\b/g, 'site visit']];
 
-// When two products match the same words, the more specific one wins.
-const BEATS = { 'brand-portal': ['apps'], 'house-style': ['brand-portal', 'brand-guidelines'], 'ai-imagery': ['videoshoot'], 'motion-films': ['videoshoot'] };
-
-const SMALL = /\b(small|simple|quick|basic|tidy|light|refresh|minor|one-off|single|essentials?)\b/;
-const LARGE = /\b(full|complete|comprehensive|large|extensive|big|entire|whole|system|campaign|range|global|national|multi-?page|everything)\b/;
 const RUSH = /\b(asap|urgent(ly)?|rush|tomorrow|this week|end of (the )?week|in (a|two|2|three|3|four|4) days|next few days|by (monday|tuesday|wednesday|thursday|friday))\b/;
+const PRINTED = new Set(['Signage and print', 'Merch', 'Packaging']);
+// When both are named, the first already covers the second: "a pitch deck, 10 slides" is one deck.
+const COVERS = { 'pitch-deck': ['slide'], 'deck-template': ['slide'], 'logo-animation': ['gif'], 'promo-film': ['ad-film'], 'case-study-film': ['ad-film', 'promo-film'] };
 
 const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const has = (text, phrase) => new RegExp(`(^|[^a-z0-9])${esc(phrase)}([^a-z0-9]|$)`).test(text);
+const NUMBER = `(?:x\\s*)?(\\d+|${Object.keys(NUM_WORDS).join('|')})\\b(?:\\s*x)?`;
+// A number just before a phrase, with up to two words between: "3 social", "x3 mens", "two mesh".
+// Or just after it: "board menus x4", "tees (3)".
+const AFTER = /^\s*(?:x\s*(\d+)\b|\((\d+)\))/;
+const BEFORE = new RegExp(`(?:^|[^a-z0-9])${NUMBER}\\s*(?:[a-z'&-]+\\s+){0,2}$`);
 
-// The first number (digits or a word) before one of the given nouns: "12 slides", "three SKUs".
-function countOf(text, nouns) {
-  const n = `(\\d+|${Object.keys(NUM_WORDS).join('|')})`;
-  const m = text.match(new RegExp(`${n}\\s*(?:[a-z-]+\\s+){0,2}(?:${nouns})\\b`));
-  if (!m) return null;
-  return /^\d+$/.test(m[1]) ? Number(m[1]) : NUM_WORDS[m[1]];
-}
-const bySize = (n, small, medium) => (n == null ? null : n <= small ? 's' : n <= medium ? 'm' : 'l');
-
-// Size from what the description says about this product, else from scale words, else medium.
-function sizeFor(id, text) {
-  const specific = {
-    'social-templates': () => bySize(countOf(text, 'templates?|posts?|assets?|designs?'), 8, 16),
-    presentations: () => (/\btemplate\b/.test(text) ? 'l' : bySize(countOf(text, 'slides?|pages?'), 15, 30)),
-    photoshoot: () => (/\bhalf[- ]day\b/.test(text) ? 's' : /\b(two|2)[- ]days?\b/.test(text) ? 'l' : /\b(full|one|1)[- ]day\b/.test(text) ? 'm' : null),
-    videoshoot: () => (/\b(two|2)[- ]days?\b|\bcampaign\b/.test(text) ? 'l' : /\bcuts?\b|\bedits\b/.test(text) ? 'm' : null),
-    packaging: () => (/\brange\b/.test(text) ? 'l' : bySize(countOf(text, 'skus?|products?|flavours?|flavors?|labels?|boxes'), 1, 4)),
-    '3d-visuals': () => (/\binteractive\b|\b3d (for the )?web\b/.test(text) ? 'l' : bySize(countOf(text, 'products?|models?'), 1, 4)),
-    website: () => (/\b(cms|shop|shopify|ecommerce|e-commerce|online shop)\b/.test(text) ? 'l'
-      : /\b(one[- ]page|landing page|single page)\b/.test(text) ? 's' : bySize(countOf(text, 'pages?'), 1, 6)),
-    retainer: () => bySize(countOf(text, 'days?'), 2, 4),
-    'motion-films': () => (/\blaunch pack\b|\bvoice-?over\b/.test(text) ? 'l' : /\bcuts?\b/.test(text) ? 'm' : null),
-    'ai-imagery': () => (/\bclips?\b|\bvideo\b/.test(text) ? 'm' : bySize(countOf(text, 'stills?|images?'), 10, 20)),
-  }[id];
-  const s = specific?.();
-  if (s) return s;
-  if (LARGE.test(text)) return 'l';
-  if (SMALL.test(text)) return 's';
-  return 'm';
+function prep(description) {
+  let t = ` ${String(description || '').toLowerCase().replace(/[’']/g, '').replace(/\s+/g, ' ')} `;
+  for (const [re] of UNMASK) t = t.replace(re, m => m.replace(/[- ]/, '_'));
+  for (const re of MASK) t = t.replace(re, m => ' '.repeat(m.length));
+  return t.replace(/site_visit/g, 'site visit');
 }
 
-/** Products and sizes for a description: [{ id, size, why }] in catalogue order, and rush. */
+/** Deliverables and counts for a description: [{ id, count, why }] in catalogue order, and rush. */
 export function roughPick(description, cat) {
-  const text = ` ${String(description || '').toLowerCase().replace(/[’']/g, '')} `;
+  const text = prep(description);
+  const claimed = new Array(text.length).fill(false);
+  // Every phrase of every product, longest first: a longer phrase claims its words, so
+  // "animated logo sting" can't also be counted as a logo.
+  const phrases = cat.products.flatMap(p => (p.words || []).map(w => ({ id: p.id, w: w.toLowerCase().replace(/[’']/g, '') })))
+    .sort((a, b) => b.w.length - a.w.length);
   const hits = {};
-  for (const [id, phrases] of Object.entries(WORDS)) {
-    const found = phrases.filter(p => has(text, p));
-    if (found.length && cat.products.some(p => p.id === id)) hits[id] = found;
+  for (const { id, w } of phrases) {
+    const re = new RegExp(`(?<![a-z0-9])${esc(w)}(?![a-z0-9])`, 'g');
+    for (const m of text.matchAll(re)) {
+      const a = m.index, b = a + w.length;
+      if (claimed.slice(a, b).some(Boolean)) continue;
+      for (let i = a; i < b; i++) claimed[i] = true;
+      const n = text.slice(Math.max(0, a - 40), a).match(BEFORE) || text.slice(b, b + 12).match(AFTER);
+      (hits[id] ??= { words: [], counts: [] }).words.push(w);
+      if (n) { const v = n[1] ?? n[2]; hits[id].counts.push(/^\d+$/.test(v) ? Number(v) : NUM_WORDS[v]); }
+    }
   }
-  for (const [winner, losers] of Object.entries(BEATS)) {
-    if (!hits[winner]) continue;
-    for (const l of losers) if (hits[l] && hits[l].every(w => hits[winner].some(x => x.includes(w) || w.includes(x)))) delete hits[l];
+  const byId = Object.fromEntries(cat.products.map(p => [p.id, p]));
+  // Anything printed needs print-ready files.
+  if (Object.keys(hits).some(id => PRINTED.has(byId[id]?.group)) && byId['print-ready'] && !hits['print-ready']) {
+    hits['print-ready'] = { words: ['printed work'], counts: [] };
   }
+  for (const [big, smalls] of Object.entries(COVERS)) if (hits[big]) for (const s of smalls) delete hits[s];
   const order = cat.products.map(p => p.id);
-  const products = Object.keys(hits).sort((a, b) => order.indexOf(a) - order.indexOf(b))
-    .map(id => ({ id, size: sizeFor(id, text), why: hits[id].slice(0, 2).join(', ') }));
+  const products = Object.keys(hits).filter(id => byId[id]).sort((a, b) => order.indexOf(a) - order.indexOf(b)).map(id => {
+    const p = byId[id], h = hits[id];
+    const sum = h.counts.reduce((s, x) => s + x, 0);
+    const count = p.per === 'job' ? 1 : Math.min(200, Math.max(1, sum));
+    return { id, count, why: [...new Set(h.words)].slice(0, 2).join(', ') };
+  });
   return { products, rush: RUSH.test(text) };
 }

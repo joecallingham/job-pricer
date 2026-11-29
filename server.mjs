@@ -95,7 +95,7 @@ async function issueInvoice({ quoteId, kind, depositPct }) {
   const settings = await getSettings();
   if (!settings.name.trim()) throw new ParseError('Add your name in Your details first', 400);
   const cat = await readJson(join(ROOT, 'data', 'catalogue.json'), { products: [] });
-  const names = Object.fromEntries((q.products || []).map(p => [p.id, productLabel(cat, p.id, p.size)]));
+  const names = Object.fromEntries((q.products || []).map(p => [p.id, productLabel(cat, p.id, p.count)]));
   const all = await listInvoices();
   const deposits = all.filter(i => i.quoteId === quoteId && i.kind === 'deposit').sort((a, b) => a.number - b.number);
   const body = invoiceLines(q, names, { kind, depositPct, deposits });

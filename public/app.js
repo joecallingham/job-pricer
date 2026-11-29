@@ -2,6 +2,8 @@
 // quote object and draws it.
 import { compute, newQuote, emptyAddons, quoteText, rowLabel, highDays, toHalf, RULES, money, range, dayText } from '/src/pricing.js';
 import { setProduct, ensureKickoff, productLabel } from '/src/catalogue.js';
+
+const dayWords = d => (d < 1 ? `${+(d * 8).toFixed(1)} hr${d * 8 === 1 ? '' : 's'}` : `${+d.toFixed(2)} day${d === 1 ? '' : 's'}`);
 import { invoiceLines, KIND_TITLE, longDate } from '/src/invoice.js';
 
 const $ = id => document.getElementById(id);
@@ -109,7 +111,7 @@ $('parseBtn').addEventListener('click', async () => {
       productReasons: Object.fromEntries(d.products.map(p => [p.id, p.reason])),
       client: q.client || d.client, project: q.project || d.project, deadline: q.deadline || d.deadline,
     });
-    for (const p of d.products) setProduct(q, cat, p.id, p.size);
+    for (const p of d.products) setProduct(q, cat, p.id, p.count);
     q.tasks.push(...d.extraTasks.map(t => ({ ...t, id: `t${nextId++}` })));
     fillBrief(); changed(); show('tasks'); say('Priced');
   } catch (e) { say(e.message || 'That failed'); }
@@ -120,8 +122,9 @@ function fillBrief() { for (const f of ['client', 'project', 'deadline', 'brief'
 
 /* ---------- job: products and tasks ---------- */
 let nextId = 1000;
-const SIZE_OPTS = [{ label: 'Off', value: null }, { label: 'S', value: 's' }, { label: 'M', value: 'm' }, { label: 'L', value: 'l' }];
-const names = () => Object.fromEntries((q.products || []).map(p => [p.id, productLabel(cat, p.id, p.size)]));
+const ON_OPTS = [{ label: 'Off', value: 0 }, { label: 'On', value: 1 }];
+const names = () => Object.fromEntries((q.products || []).map(p => [p.id, productLabel(cat, p.id, p.count)]));
+const openGroups = new Set();
 const owned = t => t.product && q.products.some(p => p.id === t.product);
 
 function taskRow(t) {
@@ -140,27 +143,36 @@ function addTask(product) {
 
 function drawTasks() {
   $('dayRate').value = q.dayRate || RULES.dayRate;
+  $('agreedPrice').value = q.agreedPrice || '';
   const box = $('products'); box.replaceChildren();
+  // One fold per group of deliverables; a group with something chosen starts open.
   for (const g of cat.groups) {
-    box.append(el('div', { class: 'group' }, el('span', { class: 'pill' }, g),
-      cat.products.filter(p => p.group === g).map(p => {
+    const ps = cat.products.filter(p => p.group === g);
+    const chosen = ps.filter(p => q.products.some(x => x.id === p.id));
+    const fold = el('details', { class: 'group', ...(chosen.length || openGroups.has(g) ? { open: true } : {}) },
+      el('summary', {}, el('span', { class: 'pill' }, g), chosen.length ? el('span', { class: 'count' }, `${chosen.length} chosen`) : null),
+      ps.map(p => {
         const sel = q.products.find(x => x.id === p.id);
-        const s = sel && p.sizes[sel.size];
-        const blurb = s ? `${s.label}: ${s.summary}` : (p.summary || '').replace(/^GUESS: /, '');
+        const time = p.days ? `${dayWords(p.days)}${p.daysHigh ? `–${dayWords(p.daysHigh)}` : ''} ${p.per === 'job' ? 'per job' : 'each'}` : 'Monthly';
+        const blurb = [time, p.hint].filter(Boolean).join(' · ');
         const reason = sel && q.productReasons?.[p.id];
+        const pick = v => { setProduct(q, cat, p.id, v); openGroups.add(g); drawTasks(); changed(); };
         return el('div', { class: `prod${sel ? ' on' : ''}`, 'data-prod-box': p.id },
           el('div', { class: 'prod-head' },
-            el('span', { class: 'n' }, p.name, blurb ? el('small', {}, blurb) : null, reason ? el('small', { class: 'why' }, reason) : null),
-            toggle(SIZE_OPTS, sel?.size ?? null, v => { setProduct(q, cat, p.id, v); drawTasks(); changed(); }, `${p.name} size`, '#fff'),
+            el('span', { class: 'n' }, p.name, el('small', {}, blurb), reason ? el('small', { class: 'why' }, reason) : null),
+            p.per === 'job' ? toggle(ON_OPTS, sel ? 1 : 0, pick, p.name, '#fff')
+              : stepper(sel?.count || 0, pick, `${p.name}, how many`, { step: 1, min: 0, max: 200, fmt: v => String(v) }),
             el('span', { class: 'v', 'data-prod': p.id })),
           sel ? el('div', { class: 'prod-body' },
             q.tasks.filter(t => t.product === p.id).map(taskRow),
             el('div', { class: 'prod-foot' },
               el('button', { type: 'button', class: 'btn add', onclick: () => addTask(p.id) }, 'Add task'),
-              el('label', { class: 'monthly' }, el('span', {}, 'Monthly £'),
+              p.monthly || p.monthlyPer ? el('label', { class: 'monthly' }, el('span', {}, 'Monthly £'),
                 el('input', { type: 'number', min: 0, step: 5, inputmode: 'numeric', value: sel.monthly || '', placeholder: '0', 'aria-label': `${p.name}, monthly £`,
-                  oninput: e => { sel.monthly = Math.max(0, Number(e.target.value) || 0); changed(); } })))) : null);
-      })));
+                  oninput: e => { sel.monthly = Math.max(0, Number(e.target.value) || 0); changed(); } })) : null)) : null);
+      }));
+    fold.addEventListener('toggle', () => { if (fold.open) openGroups.add(g); else openGroups.delete(g); });
+    box.append(fold);
   }
   const other = q.tasks.filter(t => !owned(t));
   $('stages').replaceChildren(el('div', { class: 'stage' },
@@ -174,6 +186,11 @@ function drawTasks() {
 }
 const drawHigh = t => { const n = document.querySelector(`[data-hi="${t.id}"]`); if (n) n.textContent = `to ${highDays(t).toFixed(1)}`; };
 
+$('agreedPrice').addEventListener('input', e => {
+  const v = Number(e.target.value);
+  q.agreedPrice = v > 0 ? Math.round(v) : null;
+  changed();
+});
 $('dayRate').addEventListener('input', e => {
   const v = Number(e.target.value);
   q.dayRate = v >= 50 ? v : RULES.dayRate;
@@ -237,7 +254,9 @@ function drawTotals() {
   const o = c.rows.find(x => x.kind === 'other'), on = document.querySelector('[data-other]');
   if (on) on.textContent = o ? range(o.low, o.high) : '';
 }
-const rangeFig = c => el('div', {}, c.low === c.high ? money(c.low) : `${money(c.low)}–${money(c.high).slice(1)}`, el('small', {}, 'Rounded to £50'));
+const rangeFig = c => (c.agreed != null
+  ? el('div', {}, money(c.agreed), el('small', {}, `Agreed price · worked out at ${money(c.worked.low)}–${money(c.worked.high).slice(1)}`))
+  : el('div', {}, c.low === c.high ? money(c.low) : `${money(c.low)}–${money(c.high).slice(1)}`, el('small', {}, 'Rounded to £50')));
 const daysRange = d => (Math.abs(d[0] - d[1]) < 1e-9 ? dayText(d[0]) : `${+d[0].toFixed(1)}–${dayText(+d[1].toFixed(1))}`);
 
 /* ---------- quote ---------- */
